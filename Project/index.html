@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QuantEngine | Forex Backtesting Dashboard</title>
+    <meta name="description" content="Professional Forex backtesting dashboard with SMA, Bollinger Bands, RSI and more.">
+    <link rel="stylesheet" href="style.css">
+    <!-- TradingView Lightweight Charts - no install needed -->
+    <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+</head>
+<body>
+
+<header>
+    <div class="logo">QuantEngine<span class="logo-dot">.</span></div>
+    <nav class="header-nav">
+        <span class="status-pill">
+            <span class="dot"></span>
+            Browser Mode
+        </span>
+    </nav>
+</header>
+
+<div class="layout">
+
+    <!-- ═══════════════ SIDEBAR ═══════════════ -->
+    <aside class="sidebar glass-panel">
+        <h2 class="panel-title">Strategy Builder</h2>
+
+        <div class="form-group">
+            <label for="symbol">Trading Pair</label>
+            <select id="symbol" class="form-control">
+                <option value="EURUSD">EUR / USD</option>
+                <option value="GBPUSD">GBP / USD</option>
+                <option value="USDJPY">USD / JPY</option>
+                <option value="AUDUSD">AUD / USD</option>
+                <option value="USDCHF">USD / CHF</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="timeframe">Timeframe</label>
+            <div class="tf-grid" id="tf-grid">
+                <button class="tf-btn" data-tf="1m">1m</button>
+                <button class="tf-btn" data-tf="5m">5m</button>
+                <button class="tf-btn" data-tf="15m">15m</button>
+                <button class="tf-btn tf-btn--active" data-tf="1h">1h</button>
+                <button class="tf-btn" data-tf="4h">4h</button>
+                <button class="tf-btn" data-tf="1d">1D</button>
+            </div>
+        </div>
+
+        <div class="divider"></div>
+        <h3 class="section-title">Indicators</h3>
+
+        <!-- SMA group -->
+        <div class="indicator-block">
+            <div class="indicator-header">
+                <label class="toggle-label">
+                    <input type="checkbox" id="ind-sma" checked>
+                    <span class="toggle-switch"></span>
+                    SMA Crossover
+                </label>
+            </div>
+            <div class="indicator-params" id="sma-params">
+                <div class="param-row">
+                    <label>Fast Period</label>
+                    <input type="number" id="fast-sma" class="form-control param-input" value="10" min="1" max="200">
+                </div>
+                <div class="param-row">
+                    <label>Slow Period</label>
+                    <input type="number" id="slow-sma" class="form-control param-input" value="30" min="2" max="500">
+                </div>
+            </div>
+        </div>
+
+        <!-- EMA group -->
+        <div class="indicator-block">
+            <div class="indicator-header">
+                <label class="toggle-label">
+                    <input type="checkbox" id="ind-ema">
+                    <span class="toggle-switch"></span>
+                    EMA
+                </label>
+            </div>
+            <div class="indicator-params hidden" id="ema-params">
+                <div class="param-row">
+                    <label>Period</label>
+                    <input type="number" id="ema-period" class="form-control param-input" value="21" min="1" max="500">
+                </div>
+            </div>
+        </div>
+
+        <!-- Bollinger Bands group -->
+        <div class="indicator-block">
+            <div class="indicator-header">
+                <label class="toggle-label">
+                    <input type="checkbox" id="ind-bb">
+                    <span class="toggle-switch"></span>
+                    Bollinger Bands
+                </label>
+            </div>
+            <div class="indicator-params hidden" id="bb-params">
+                <div class="param-row">
+                    <label>Period</label>
+                    <input type="number" id="bb-period" class="form-control param-input" value="20" min="5" max="200">
+                </div>
+                <div class="param-row">
+                    <label>Std Dev</label>
+                    <input type="number" id="bb-std" class="form-control param-input" value="2" min="0.5" max="5" step="0.1">
+                </div>
+            </div>
+        </div>
+
+        <!-- RSI group -->
+        <div class="indicator-block">
+            <div class="indicator-header">
+                <label class="toggle-label">
+                    <input type="checkbox" id="ind-rsi">
+                    <span class="toggle-switch"></span>
+                    RSI
+                </label>
+            </div>
+            <div class="indicator-params hidden" id="rsi-params">
+                <div class="param-row">
+                    <label>Period</label>
+                    <input type="number" id="rsi-period" class="form-control param-input" value="14" min="2" max="100">
+                </div>
+            </div>
+        </div>
+
+        <!-- MACD group -->
+        <div class="indicator-block">
+            <div class="indicator-header">
+                <label class="toggle-label">
+                    <input type="checkbox" id="ind-macd">
+                    <span class="toggle-switch"></span>
+                    MACD
+                </label>
+            </div>
+            <div class="indicator-params hidden" id="macd-params">
+                <div class="param-row">
+                    <label>Fast</label>
+                    <input type="number" id="macd-fast" class="form-control param-input" value="12" min="1" max="100">
+                </div>
+                <div class="param-row">
+                    <label>Slow</label>
+                    <input type="number" id="macd-slow" class="form-control param-input" value="26" min="1" max="200">
+                </div>
+                <div class="param-row">
+                    <label>Signal</label>
+                    <input type="number" id="macd-signal" class="form-control param-input" value="9" min="1" max="50">
+                </div>
+            </div>
+        </div>
+
+        <div class="divider"></div>
+        <button class="btn-primary" id="run-btn">
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            Run Backtest
+        </button>
+    </aside>
+
+    <!-- ═══════════════ MAIN CONTENT ═══════════════ -->
+    <div class="main-content">
+
+        <!-- Metrics row -->
+        <div class="metrics-row">
+            <div class="metric-card">
+                <span class="metric-label">Total Return</span>
+                <span class="metric-value" id="return-val">--%</span>
+            </div>
+            <div class="metric-card">
+                <span class="metric-label">Win Rate</span>
+                <span class="metric-value" id="win-rate-val">--%</span>
+            </div>
+            <div class="metric-card">
+                <span class="metric-label">Total Trades</span>
+                <span class="metric-value" id="trades-val">--</span>
+            </div>
+            <div class="metric-card">
+                <span class="metric-label">Best Trade</span>
+                <span class="metric-value positive" id="best-val">--%</span>
+            </div>
+            <div class="metric-card">
+                <span class="metric-label">Worst Trade</span>
+                <span class="metric-value negative" id="worst-val">--%</span>
+            </div>
+        </div>
+
+        <!-- Main price chart -->
+        <div class="glass-panel chart-wrapper">
+            <div class="chart-header">
+                <span id="chart-title" class="chart-title">EUR/USD · 1h</span>
+                <span class="chart-subtitle">Candlestick + Indicators</span>
+            </div>
+            <div id="price-chart" class="chart-canvas"></div>
+        </div>
+
+        <!-- Sub charts row -->
+        <div class="sub-charts-row">
+            <div class="glass-panel sub-chart-wrapper" id="rsi-wrapper" style="display:none;">
+                <div class="chart-header"><span class="chart-title">RSI</span></div>
+                <div id="rsi-chart" class="chart-canvas sub-canvas"></div>
+            </div>
+            <div class="glass-panel sub-chart-wrapper" id="macd-wrapper" style="display:none;">
+                <div class="chart-header"><span class="chart-title">MACD</span></div>
+                <div id="macd-chart" class="chart-canvas sub-canvas"></div>
+            </div>
+        </div>
+
+        <!-- Trades log -->
+        <div class="glass-panel trades-panel">
+            <h2 class="panel-title">Trade Log</h2>
+            <div class="trades-table-wrap">
+                <table class="trades-table" id="trades-table">
+                    <thead>
+                        <tr>
+                            <th>#</th>
+                            <th>Type</th>
+                            <th>Entry Date</th>
+                            <th>Entry Price</th>
+                            <th>Exit Date</th>
+                            <th>Exit Price</th>
+                            <th>P&L %</th>
+                        </tr>
+                    </thead>
+                    <tbody id="trades-body">
+                        <tr><td colspan="7" class="empty-row">Run a backtest to see trades here.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+    </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
