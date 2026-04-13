@@ -1,6 +1,7 @@
 /* =============================================================
    QuantEngine – app.js
    Full browser-side backtesting engine + Lightweight Charts UI
+   Now with CSV import & real-data fetch support
    ============================================================= */
 
 (function () {
@@ -14,6 +15,8 @@
     let priceChart  = null;         // LWC chart instance – price
     let rsiChart    = null;
     let macdChart   = null;
+    let importedData = null;        // raw imported OHLC from CSV (minute or whatever TF)
+    let importedDataTF = null;      // detected or assumed TF of imported data
 
     // Hard-code seeds per symbol (so same symbol always looks the same)
     const SEEDS = { EURUSD: 42, GBPUSD: 77, USDJPY: 13, AUDUSD: 91, USDCHF: 55 };
@@ -41,7 +44,7 @@
     }
 
     // ─────────────────────────────────────────────────────────
-    //  DATA GENERATION
+    //  DATA GENERATION (fallback when no CSV loaded)
     // ─────────────────────────────────────────────────────────
     function generateOHLC(symbol, tf) {
         const rand     = makePRNG(SEEDS[symbol] || 42);
@@ -62,6 +65,178 @@
             data.push({ time: startTs + i * step, open, high, low, close });
         }
         return data;
+    }
+
+    // ─────────────────────────────────────────────────────────
+    //  CSV PARSER — handles multiple common formats
+    //  Supports: Date,Open,High,Low,Close  (Yahoo, generic)
+    //            DateTime;Open;High;Low;Close;Volume  (HistData)
+    //            <TICKER>,<PER>,<DATE>,<TIME>,<OPEN>,<HIGH>,<LOW>,<CLOSE>,<VOL> (MetaTrader)
+    //            And many other variations with auto-detection
+    // ─────────────────────────────────────────────────────────
+    function parseCSV(text) {
+        const lines = text.trim().split(/\r?\n/);
+        if (lines.length < 2) throw new Error('CSV troppo corto, servono almeno 2 righe.');
+
+        // Detect separator
+        const firstLine = lines[0];
+        const sep = firstLine.includes(';') ? ';' : ',';
+
+        // Parse header to find column indices
+        const headerRaw = lines[0].split(sep).map(h => h.trim().toLowerCase().replace(/[<>"']/g, ''));
+        let dateIdx = -1, timeIdx = -1, openIdx = -1, highIdx = -1, lowIdx = -1, closeIdx = -1;
+        let hasHeader = false;
+
+        headerRaw.forEach((h, i) => {
+            if (['date', 'datetime', 'time', 'timestamp', 'dtyyyymmdd', 'per'].includes(h)) { /* skip per */ }
+            if (h === 'date' || h === 'datetime' || h === 'timestamp' || h === 'dtyyyymmdd') dateIdx = i;
+            if (h === 'time' || h === 'tmhhmm') timeIdx = i;
+            if (h === 'open')  openIdx  = i;
+            if (h === 'high')  highIdx  = i;
+            if (h === 'low')   lowIdx   = i;
+            if (h === 'close') closeIdx = i;
+        });
+
+        // If we found at least date+close, we have a header
+        if (dateIdx >= 0 && closeIdx >= 0) {
+            hasHeader = true;
+        } else {
+            // Try to auto-detect by column count
+            const cols = headerRaw.length;
+            if (cols >= 5) {
+                // Guess: Date, Open, High, Low, Close [, Volume]
+                // Check if first column looks like a date
+                const firstVal = headerRaw[0];
+                if (/\d{4}/.test(firstVal) || /\d{2}[\.\-\/]\d{2}/.test(firstVal)) {
+                    // No header, data starts at line 0
+                    dateIdx = 0; openIdx = 1; highIdx = 2; lowIdx = 3; closeIdx = 4;
+                    hasHeader = false;
+                } else if (cols >= 8) {
+                    // MetaTrader: ticker, per, date, time, open, high, low, close, vol
+                    dateIdx = 2; timeIdx = 3; openIdx = 4; highIdx = 5; lowIdx = 6; closeIdx = 7;
+                    hasHeader = true; // skip the header line
+                } else {
+                    dateIdx = 0; openIdx = 1; highIdx = 2; lowIdx = 3; closeIdx = 4;
+                    hasHeader = true;
+                }
+            } else if (cols === 2) {
+                // Date, Close only
+                dateIdx = 0; closeIdx = 1;
+                hasHeader = !(/\d{4}/.test(headerRaw[0]));
+            } else {
+                throw new Error('Formato CSV non riconosciuto. Usa: Date,Open,High,Low,Close');
+            }
+        }
+
+        const startLine = hasHeader ? 1 : 0;
+        const data = [];
+        const seenTimes = new Set();
+
+        for (let i = startLine; i < lines.length; i++) {
+            const cols = lines[i].split(sep).map(c => c.trim());
+            if (cols.length < closeIdx + 1) continue;
+
+            let dateStr = cols[dateIdx] || '';
+            if (timeIdx >= 0 && cols[timeIdx]) dateStr += ' ' + cols[timeIdx];
+
+            const ts = parseDateString(dateStr);
+            if (isNaN(ts)) continue;
+
+            // Deduplicate timestamps
+            if (seenTimes.has(ts)) continue;
+            seenTimes.add(ts);
+
+            const o = parseFloat(cols[openIdx]);
+            const h = highIdx >= 0 ? parseFloat(cols[highIdx]) : o;
+            const l = lowIdx >= 0 ? parseFloat(cols[lowIdx]) : o;
+            const c = parseFloat(cols[closeIdx]);
+
+            if (isNaN(c)) continue;
+
+            data.push({
+                time: ts,
+                open:  isNaN(o) ? c : o,
+                high:  isNaN(h) ? c : h,
+                low:   isNaN(l) ? c : l,
+                close: c
+            });
+        }
+
+        // Sort by time ascending
+        data.sort((a, b) => a.time - b.time);
+
+        if (data.length < 2) throw new Error('Nessun dato valido trovato nel CSV.');
+        return data;
+    }
+
+    function parseDateString(str) {
+        // Handle many formats:
+        // 20200101, 2020.01.01, 2020-01-01, 01/01/2020
+        // With optional time: 2020-01-01 12:00:00, 20200101 120000
+        str = str.replace(/['"]/g, '').trim();
+
+        // yyyymmdd or yyyymmdd hhmmss
+        if (/^\d{8}(\s+\d{4,6})?$/.test(str)) {
+            const y = str.slice(0,4), m = str.slice(4,6), d = str.slice(6,8);
+            let h='00', mi='00', s='00';
+            if (str.length > 8) {
+                const timePart = str.slice(9).trim();
+                h = timePart.slice(0,2) || '00';
+                mi = timePart.slice(2,4) || '00';
+                s = timePart.slice(4,6) || '00';
+            }
+            return Math.floor(new Date(`${y}-${m}-${d}T${h}:${mi}:${s}Z`).getTime() / 1000);
+        }
+
+        // yyyy.mm.dd or yyyy-mm-dd or yyyy/mm/dd (with optional time)
+        if (/^\d{4}[\.\-\/]\d{2}[\.\-\/]\d{2}/.test(str)) {
+            const normalized = str.replace(/\./g, '-').replace(/\//g, '-');
+            const parts = normalized.split(/[\sT]+/);
+            let dateP = parts[0];
+            let timeP = parts[1] || '00:00:00';
+            if (!timeP.includes(':')) timeP = timeP.slice(0,2)+':'+timeP.slice(2,4)+':'+(timeP.slice(4,6)||'00');
+            return Math.floor(new Date(`${dateP}T${timeP}Z`).getTime() / 1000);
+        }
+
+        // mm/dd/yyyy (US format)
+        if (/^\d{1,2}\/\d{1,2}\/\d{4}/.test(str)) {
+            const parts = str.split(/[\sT]+/);
+            const dp = parts[0].split('/');
+            const dateP = `${dp[2]}-${dp[0].padStart(2,'0')}-${dp[1].padStart(2,'0')}`;
+            const timeP = parts[1] || '00:00:00';
+            return Math.floor(new Date(`${dateP}T${timeP}Z`).getTime() / 1000);
+        }
+
+        // Fallback — let Date parse it
+        const d = new Date(str);
+        return isNaN(d.getTime()) ? NaN : Math.floor(d.getTime() / 1000);
+    }
+
+    // ─────────────────────────────────────────────────────────
+    //  TIMEFRAME AGGREGATION
+    //  Given fine-grained data, aggregate into target TF
+    // ─────────────────────────────────────────────────────────
+    function aggregateToTimeframe(data, targetTFsecs) {
+        if (data.length < 2) return data;
+
+        // Detect source interval
+        const srcInterval = data[1].time - data[0].time;
+        if (targetTFsecs <= srcInterval) return data; // already at or below target TF
+
+        const buckets = new Map();
+        data.forEach(bar => {
+            const bucketTime = Math.floor(bar.time / targetTFsecs) * targetTFsecs;
+            if (!buckets.has(bucketTime)) {
+                buckets.set(bucketTime, { time: bucketTime, open: bar.open, high: bar.high, low: bar.low, close: bar.close });
+            } else {
+                const b = buckets.get(bucketTime);
+                b.high  = Math.max(b.high, bar.high);
+                b.low   = Math.min(b.low, bar.low);
+                b.close = bar.close;
+            }
+        });
+
+        return Array.from(buckets.values()).sort((a,b) => a.time - b.time);
     }
 
     // ─────────────────────────────────────────────────────────
@@ -241,6 +416,17 @@
     }
 
     // ─────────────────────────────────────────────────────────
+    //  GET DATA — either imported CSV or generated
+    // ─────────────────────────────────────────────────────────
+    function getDataForRender(symbol, tf) {
+        if (importedData && importedData.length > 0) {
+            const targetSecs = TF_SECS[tf] || 3600;
+            return aggregateToTimeframe(importedData, targetSecs);
+        }
+        return generateOHLC(symbol, tf);
+    }
+
+    // ─────────────────────────────────────────────────────────
     //  RENDER
     // ─────────────────────────────────────────────────────────
     function render() {
@@ -261,8 +447,13 @@
         const useRSI  = document.getElementById('ind-rsi').checked;
         const useMACD = document.getElementById('ind-macd').checked;
 
-        // ── Generate data
-        chartData = generateOHLC(symbol, currentTF);
+        // ── Get data (imported or generated)
+        chartData = getDataForRender(symbol, currentTF);
+
+        if (chartData.length < 2) {
+            alert('Dati insufficienti per il timeframe selezionato. Prova un timeframe più alto.');
+            return;
+        }
 
         // ── Build price chart
         const { chart, candle } = buildPriceChart(chartData);
@@ -384,7 +575,22 @@
         worstEl.textContent = worst.toFixed(2) + '%';
 
         // ── Update chart title
-        document.getElementById('chart-title').textContent = `${symbol.replace('USD', '/USD').replace('USDJPY','USD/JPY').replace('AUDUSD','AUD/USD').replace('USDCHF','USD/CHF')} · ${currentTF}`;
+        const dataLabel = importedData ? '(CSV)' : '(Simulated)';
+        document.getElementById('chart-title').textContent = `${symbol.replace('USD', '/USD').replace('USDJPY','USD/JPY').replace('AUDUSD','AUD/USD').replace('USDCHF','USD/CHF')} · ${currentTF} ${dataLabel}`;
+
+        // ── Update data info badge
+        const infoEl = document.getElementById('data-info');
+        if (infoEl) {
+            if (importedData) {
+                const from = fmtTime(chartData[0].time);
+                const to   = fmtTime(chartData[chartData.length - 1].time);
+                infoEl.textContent = `📊 ${chartData.length} candles · ${from} → ${to}`;
+                infoEl.style.display = '';
+            } else {
+                infoEl.textContent = 'Simulated data — import a CSV for real prices';
+                infoEl.style.display = '';
+            }
+        }
 
         // ── Trade log
         const tbody = document.getElementById('trades-body');
@@ -423,7 +629,7 @@
                         render();
                     } catch (e) {
                         console.error('Render error:', e);
-                        alert('Si è verificato un errore nel calcolo o nel rendering del grafico: ' + e.message);
+                        alert('Errore nel calcolo: ' + e.message);
                     }
                     btn.disabled = false;
                     btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="5 3 19 12 5 21 5 3"/></svg> Run Backtest`;
@@ -431,13 +637,39 @@
             });
         }
 
+        // CSV File upload
+        const csvInput = document.getElementById('csv-upload');
+        if (csvInput) {
+            csvInput.addEventListener('change', (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+
+                const reader = new FileReader();
+                reader.onload = function(ev) {
+                    try {
+                        const text = ev.target.result;
+                        importedData = parseCSV(text);
+                        const count = importedData.length;
+                        const from  = fmtTime(importedData[0].time);
+                        const to    = fmtTime(importedData[importedData.length - 1].time);
+                        alert(`✅ Caricati ${count} record!\nDa: ${from}\nA: ${to}\n\nPremi "Run Backtest" per analizzare i dati.`);
+                    } catch (err) {
+                        console.error('CSV parse error:', err);
+                        alert('❌ Errore nel parsing del CSV: ' + err.message);
+                        importedData = null;
+                    }
+                };
+                reader.readAsText(file);
+            });
+        }
+
         // Timeframe buttons
         document.getElementById('tf-grid').addEventListener('click', e => {
-            const btn = e.target.closest('.tf-btn');
-            if (!btn) return;
+            const tfbtn = e.target.closest('.tf-btn');
+            if (!tfbtn) return;
             document.querySelectorAll('.tf-btn').forEach(b => b.classList.remove('tf-btn--active'));
-            btn.classList.add('tf-btn--active');
-            currentTF = btn.dataset.tf;
+            tfbtn.classList.add('tf-btn--active');
+            currentTF = tfbtn.dataset.tf;
         });
 
         // Indicator toggles → show/hide params
